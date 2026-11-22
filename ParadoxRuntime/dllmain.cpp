@@ -8981,6 +8981,14 @@ static bool MpRewriteRequestUrl(void* Request) {
     std::wstring Tail;
     const bool SplitOk = MpSplitUrl(Incoming, Host, Tail);
 
+    constexpr wchar_t kLegacyApiPrefix[] = L"http://100.126.136.65:61000";
+    constexpr wchar_t kNasApiPrefix[] = L"http://100.100.120.13:61000";
+    constexpr size_t kLegacyApiPrefixLen = (sizeof(kLegacyApiPrefix) / sizeof(kLegacyApiPrefix[0])) - 1;
+    const bool LegacyApiMatch =
+        Incoming.compare(0, kLegacyApiPrefixLen, kLegacyApiPrefix) == 0 &&
+        (Incoming.size() == kLegacyApiPrefixLen || Incoming[kLegacyApiPrefixLen] == L'/' ||
+         Incoming[kLegacyApiPrefixLen] == L'?' || Incoming[kLegacyApiPrefixLen] == L'#');
+
     // [1.14.7 diagnostic 2026-10-03] URL_PATH_DIAG.flag: log the HOST and PATH of every request the
     // client attempts through this rewrite hook, INCLUDING hosts this runtime does not rewrite.
     // The first version of this log sat after the allowlist check below, which hid exactly the case
@@ -8990,12 +8998,18 @@ static bool MpRewriteRequestUrl(void* Request) {
     // bodies, no queries, no tokens - and only while the flag is present next to the game executable.
     if (SplitOk && MpExeRelativeFlagPresent(L"URL_PATH_DIAG.flag")) {
         MpLog("[UrlPathDiag] " + MpNarrow(Host) + MpNarrow(Tail)
-            + (MpIsRedirectHost(Host) ? " [rewritten]" : " [NOT rewritten]"));
+            + ((LegacyApiMatch || MpIsRedirectHost(Host)) ? " [rewritten]" : " [NOT rewritten]"));
     }
 
-    if (!SplitOk || !MpIsRedirectHost(Host)) return false;
+    if (!LegacyApiMatch && (!SplitOk || !MpIsRedirectHost(Host))) return false;
 
-    const std::wstring Replacement = MpBuildRedirectUrl(Host, Tail);
+    std::wstring Replacement;
+    if (LegacyApiMatch) {
+        Replacement.assign(kNasApiPrefix);
+        Replacement.append(Incoming, kLegacyApiPrefixLen, std::wstring::npos);
+    } else {
+        Replacement = MpBuildRedirectUrl(Host, Tail);
+    }
     if (Replacement.size() >= 32767) return false;
     const int32_t NewCount = static_cast<int32_t>(Replacement.size() + 1);
     wchar_t* NewData = Url->Data;
@@ -9012,7 +9026,11 @@ static bool MpRewriteRequestUrl(void* Request) {
 
     static volatile LONG LoggedRewrite = 0;
     if (InterlockedCompareExchange(&LoggedRewrite, 1, 0) == 0) {
-        MpLog(std::string("[UrlRedirect] ProcessRequest active host=") + MpNarrow(Host));
+        if (LegacyApiMatch) {
+            MpLog("[UrlRedirect] legacy API endpoint mapped to NAS");
+        } else {
+            MpLog(std::string("[UrlRedirect] ProcessRequest active host=") + MpNarrow(Host));
+        }
     }
     return true;
 }
